@@ -1,0 +1,2208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Space Shooter</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      background-color: #0a0a0a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: Arial, sans-serif;
+    }
+
+    h1 {
+      color: #ffffff;
+      font-size: 2.5rem;
+      letter-spacing: 4px;
+      text-transform: uppercase;
+      margin-bottom: 20px;
+    }
+
+    canvas {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <h1>Space Shooter</h1>
+  <canvas id="gameCanvas" width="1200" height="700"></canvas>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // --- Audio (Web Audio API, no external files) ---
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    function playShootSound() {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(220, audioCtx.currentTime + 0.1);
+      gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.1);
+      osc.start(audioCtx.currentTime);
+      osc.stop(audioCtx.currentTime + 0.1);
+    }
+
+    function playExplosionSound() {
+      // White noise burst for a satisfying pop
+      const bufferSize = audioCtx.sampleRate * 0.15;
+      const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1);
+      }
+      const source = audioCtx.createBufferSource();
+      source.buffer = buffer;
+      const gain = audioCtx.createGain();
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 400;
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(audioCtx.destination);
+      gain.gain.setValueAtTime(0.4, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.15);
+      source.start(audioCtx.currentTime);
+      source.stop(audioCtx.currentTime + 0.15);
+    }
+
+    // Unlock AudioContext on first user interaction (browser autoplay policy)
+    let bgmStarted = false;
+    document.addEventListener('keydown', () => {
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      if (!bgmStarted) { startBGM(); bgmStarted = true; }
+    }, { once: false });
+
+    // --- Background Music: Energetic Angry Birds style (Web Audio API) ---
+    // BPM 148 - fast and punchy but still whimsical/AB flavour
+    // Xylophone lead, ukulele chops, bass thumps, snappy woodblock + kick drum
+    var AB_BPM  = 148;
+    var AB_BEAT = 60 / AB_BPM;   // ~0.405s
+    var AB_16   = AB_BEAT / 4;   // 16th note
+    var AB_8    = AB_BEAT / 2;   // 8th note
+    var AB_Q    = AB_BEAT;       // quarter
+    var AB_H    = AB_BEAT * 2;   // half
+
+    // Xylophone: bright sine, very fast decay (punchy at high BPM)
+    function playXylo(freq, t, vol) {
+      vol = vol || 0.22;
+      if (!freq) return;
+      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = freq;
+      o.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      o.start(t); o.stop(t + 0.19);
+    }
+
+    // Ukulele chop: very short triangle stab (rhythmic, not melodic)
+    function playChop(freq, t, vol) {
+      vol = vol || 0.13;
+      if (!freq) return;
+      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'triangle'; o.frequency.value = freq;
+      o.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+      o.start(t); o.stop(t + 0.07);
+    }
+
+    // Bass thump: low sine punch
+    function playBassPunch(freq, t, vol) {
+      vol = vol || 0.3;
+      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(freq, t);
+      o.frequency.exponentialRampToValueAtTime(freq * 0.5, t + 0.12);
+      o.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      o.start(t); o.stop(t + 0.19);
+    }
+
+    // Kick drum
+    function playKickAB(t, vol) {
+      vol = vol || 0.45;
+      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(180, t);
+      o.frequency.exponentialRampToValueAtTime(35, t + 0.1);
+      o.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      o.start(t); o.stop(t + 0.16);
+    }
+
+    // Snappy woodblock
+    function playWoodBlock(t, vol) {
+      vol = vol || 0.22;
+      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(900, t);
+      o.frequency.exponentialRampToValueAtTime(500, t + 0.03);
+      o.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+      o.start(t); o.stop(t + 0.06);
+    }
+
+    // Hi-hat: very short noise burst
+    function playHatAB(t, vol) {
+      vol = vol || 0.09;
+      var buf  = audioCtx.createBuffer(1, Math.floor(audioCtx.sampleRate * 0.025), audioCtx.sampleRate);
+      var data = buf.getChannelData(0);
+      for (var i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      var src = audioCtx.createBufferSource();
+      var filt = audioCtx.createBiquadFilter();
+      var g = audioCtx.createGain();
+      src.buffer = buf; filt.type = 'highpass'; filt.frequency.value = 6000;
+      src.connect(filt); filt.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.025);
+      src.start(t); src.stop(t + 0.026);
+    }
+
+    // Note table - C major + high octave runs
+    var NX = {
+      C4:261.63, D4:293.66, E4:329.63, F4:349.23, G4:392.00, A4:440.00, B4:493.88,
+      C5:523.25, D5:587.33, E5:659.25, F5:698.46, G5:783.99, A5:880.00, B5:987.77, C6:1046.50,
+      D6:1174.66, E6:1318.51,
+      C3:130.81, F3:174.61, G3:196.00, Am3:220.00
+    };
+
+    // Section A: fast main theme with 16th-note runs (4 bars)
+    var AB_SEC_A = [
+      // Bar 1: quick run up then punchy hits
+      {f:NX.C5,d:AB_16},{f:NX.D5,d:AB_16},{f:NX.E5,d:AB_16},{f:NX.G5,d:AB_16},
+      {f:NX.E5,d:AB_8},{f:NX.C5,d:AB_8},{f:NX.G5,d:AB_Q},
+      // Bar 2
+      {f:NX.A5,d:AB_16},{f:NX.G5,d:AB_16},{f:NX.E5,d:AB_16},{f:NX.D5,d:AB_16},
+      {f:NX.E5,d:AB_8},{f:NX.G5,d:AB_8},{f:NX.E5,d:AB_Q},
+      // Bar 3: fast chromatic burst
+      {f:NX.G5,d:AB_16},{f:NX.A5,d:AB_16},{f:NX.B5,d:AB_16},{f:NX.C6,d:AB_16},
+      {f:NX.B5,d:AB_8},{f:NX.A5,d:AB_8},{f:NX.G5,d:AB_Q},
+      // Bar 4: punchy resolution
+      {f:NX.E5,d:AB_16},{f:NX.G5,d:AB_16},{f:NX.E5,d:AB_16},{f:NX.C5,d:AB_16},
+      {f:NX.D5,d:AB_8},{f:NX.E5,d:AB_8},{f:NX.C5,d:AB_Q}
+    ];
+
+    // Section B: high-energy response with octave jumps (4 bars)
+    var AB_SEC_B = [
+      // Bar 1
+      {f:NX.C6,d:AB_8},{f:NX.G5,d:AB_8},{f:NX.E5,d:AB_8},{f:NX.C5,d:AB_8},
+      {f:NX.D5,d:AB_16},{f:NX.E5,d:AB_16},{f:NX.G5,d:AB_16},{f:NX.E5,d:AB_16},
+      // Bar 2
+      {f:NX.A5,d:AB_8},{f:NX.E5,d:AB_8},{f:NX.G5,d:AB_8},{f:0,d:AB_8},
+      {f:NX.A5,d:AB_16},{f:NX.B5,d:AB_16},{f:NX.C6,d:AB_8},{f:NX.B5,d:AB_8},
+      // Bar 3: descending 16th run
+      {f:NX.C6,d:AB_16},{f:NX.B5,d:AB_16},{f:NX.A5,d:AB_16},{f:NX.G5,d:AB_16},
+      {f:NX.F5,d:AB_16},{f:NX.E5,d:AB_16},{f:NX.D5,d:AB_16},{f:NX.C5,d:AB_16},
+      {f:NX.E5,d:AB_Q},
+      // Bar 4
+      {f:NX.G5,d:AB_16},{f:NX.A5,d:AB_16},{f:NX.G5,d:AB_16},{f:NX.E5,d:AB_16},
+      {f:NX.D5,d:AB_8},{f:NX.C5,d:AB_8},{f:NX.G5,d:AB_Q}
+    ];
+
+    // Section C: driving bridge - repeated rhythmic stabs with fills (4 bars)
+    var AB_SEC_C = [
+      // Bar 1: syncopated stabs
+      {f:NX.E5,d:AB_8},{f:0,d:AB_16},{f:NX.E5,d:AB_16},{f:NX.G5,d:AB_8},{f:0,d:AB_8},{f:NX.A5,d:AB_Q},
+      // Bar 2
+      {f:NX.G5,d:AB_8},{f:0,d:AB_16},{f:NX.G5,d:AB_16},{f:NX.E5,d:AB_8},{f:0,d:AB_8},{f:NX.D5,d:AB_Q},
+      // Bar 3: fast triplet-feel run
+      {f:NX.C5,d:AB_16},{f:NX.E5,d:AB_16},{f:NX.G5,d:AB_16},{f:NX.C6,d:AB_16},
+      {f:NX.B5,d:AB_16},{f:NX.A5,d:AB_16},{f:NX.G5,d:AB_16},{f:NX.F5,d:AB_16},
+      {f:NX.E5,d:AB_Q},
+      // Bar 4: build-up to repeat
+      {f:NX.D5,d:AB_16},{f:NX.E5,d:AB_16},{f:NX.F5,d:AB_16},{f:NX.G5,d:AB_16},
+      {f:NX.A5,d:AB_16},{f:NX.B5,d:AB_16},{f:NX.C6,d:AB_8},{f:NX.C6,d:AB_Q}
+    ];
+
+    // Section D: breakdown - sparser but still driving (2 bars, used as breather)
+    var AB_SEC_D = [
+      {f:NX.E5,d:AB_Q},{f:NX.G5,d:AB_Q},{f:NX.A5,d:AB_Q},{f:NX.G5,d:AB_Q},
+      {f:NX.F5,d:AB_8},{f:NX.E5,d:AB_8},{f:NX.D5,d:AB_8},{f:NX.C5,d:AB_8},
+      {f:NX.D5,d:AB_Q},{f:NX.E5,d:AB_Q}
+    ];
+
+    // Arrangement: A A B A C D A B - full cycle ~70 seconds before repeat
+    var AB_SECTIONS  = [AB_SEC_A, AB_SEC_A, AB_SEC_B, AB_SEC_A, AB_SEC_C, AB_SEC_D, AB_SEC_A, AB_SEC_B];
+    var AB_CHORDS    = [
+      [NX.C3, NX.Am3, NX.F3,  NX.G3 ],
+      [NX.C3, NX.Am3, NX.F3,  NX.G3 ],
+      [NX.Am3,NX.G3,  NX.C3,  NX.G3 ],
+      [NX.C3, NX.Am3, NX.F3,  NX.G3 ],
+      [NX.Am3,NX.G3,  NX.F3,  NX.C3 ],
+      [NX.C3, NX.F3,  NX.G3,  NX.C3 ],
+      [NX.C3, NX.Am3, NX.F3,  NX.G3 ],
+      [NX.Am3,NX.G3,  NX.C3,  NX.G3 ]
+    ];
+    var abSectionIdx = 0;
+
+    function scheduleABSection(startTime) {
+      var melody = AB_SECTIONS[abSectionIdx];
+      var chords = AB_CHORDS[abSectionIdx];
+      var BARS = (abSectionIdx === 5) ? 2 : 4; // section D is 2 bars
+
+      // Melody: xylophone + soft octave-down doubling
+      var t = startTime;
+      for (var ni = 0; ni < melody.length; ni++) {
+        playXylo(melody[ni].f, t, 0.22);
+        if (melody[ni].f) playChop(melody[ni].f / 2, t, 0.07);
+        t += melody[ni].d;
+      }
+      var sectionDur = t - startTime;
+
+      // Harmony: ukulele chops on 8th note off-beats (energetic strumming)
+      for (var bar = 0; bar < BARS; bar++) {
+        var root = chords[bar % chords.length];
+        for (var e = 0; e < 8; e++) {
+          var st = startTime + (bar * 4 + e * 0.5) * AB_BEAT;
+          // Accent on beats 1 & 3, chop on off-beats
+          if (e % 2 === 0) playChop(root * 1.26, st, 0.13);  // 3rd
+          else             playChop(root * 1.5,  st, 0.08);  // 5th
+        }
+        // Bass punch on beats 1 and 3
+        var barT = startTime + bar * 4 * AB_BEAT;
+        playBassPunch(root * 0.5, barT, 0.32);
+        playBassPunch(root * 0.5, barT + AB_H, 0.28);
+
+        // Kick on every beat
+        for (var k = 0; k < 4; k++) playKickAB(barT + k * AB_Q, 0.42);
+
+        // Woodblock on 2 and 4 (snare-like)
+        playWoodBlock(barT + AB_Q, 0.25);
+        playWoodBlock(barT + AB_Q * 3, 0.25);
+
+        // 16th-note hi-hats
+        for (var h = 0; h < 16; h++) playHatAB(barT + h * AB_16, h % 4 === 0 ? 0.11 : 0.07);
+
+        // Extra woodblock fills on bar 3 and 4 of A section
+        if (abSectionIdx === 0 || abSectionIdx === 3) {
+          if (bar === 2) playWoodBlock(barT + AB_8 * 3, 0.18);
+          if (bar === 3) { playWoodBlock(barT + AB_8, 0.15); playWoodBlock(barT + AB_8 * 3, 0.15); }
+        }
+      }
+
+      abSectionIdx = (abSectionIdx + 1) % AB_SECTIONS.length;
+      bgmLoopId = setTimeout(function() {
+        if (!bgmStopped) scheduleABSection(audioCtx.currentTime + 0.05);
+      }, (sectionDur - 0.15) * 1000);
+    }
+
+    var bgmLoopId  = null;
+    var bgmStopped = false;
+
+    function startBGM() {
+      bgmStopped = false;
+      abSectionIdx = 0;
+      scheduleABSection(audioCtx.currentTime + 0.1);
+    }
+
+    function stopBGM() {
+      bgmStopped = true;
+      clearTimeout(bgmLoopId);
+    }
+
+    // --- Background scenery (City invasion) ---
+
+    const W = canvas.width, H = canvas.height;
+    const groundY = H - 55;
+
+    // City buildings (back layer — darker, taller)
+    const bgBuildingsBack = [];
+    let bx = 0;
+    while (bx < W + 80) {
+      const bw = 50 + Math.random() * 80;
+      const bh = 120 + Math.random() * 280;
+      bgBuildingsBack.push({ x: bx, w: bw, h: bh });
+      bx += bw + 2 + Math.random() * 10;
+    }
+
+    // City buildings (front layer — shorter, slightly different shading)
+    const bgBuildingsFront = [];
+    bx = -30;
+    while (bx < W + 80) {
+      const bw = 40 + Math.random() * 60;
+      const bh = 70 + Math.random() * 160;
+      bgBuildingsFront.push({ x: bx, w: bw, h: bh });
+      bx += bw + 4 + Math.random() * 15;
+    }
+
+    // Windows for each building (pre-computed)
+    function makeWindows(buildings) {
+      return buildings.map(b => {
+        const wins = [];
+        for (let wy = b.h - 20; wy > 10; wy -= 18) {
+          for (let wx = 6; wx < b.w - 10; wx += 14) {
+            wins.push({ wx, wy, lit: Math.random() > 0.35 });
+          }
+        }
+        return wins;
+      });
+    }
+    const bgWindowsBack  = makeWindows(bgBuildingsBack);
+    const bgWindowsFront = makeWindows(bgBuildingsFront);
+
+    // Smoke / debris clouds — move across screen
+    const bgSmoke = [];
+    for (let i = 0; i < 10; i++) {
+      bgSmoke.push({
+        x: Math.random() * W,
+        y: 30 + Math.random() * (H * 0.55),
+        r: 22 + Math.random() * 45,
+        speed: 0.2 + Math.random() * 0.5,
+        alpha: 0.12 + Math.random() * 0.22,
+        color: Math.random() > 0.5 ? '#553300' : '#222222'
+      });
+    }
+
+    // Fire/glow spots on buildings
+    const bgFires = [];
+    for (let i = 0; i < 6; i++) {
+      const b = bgBuildingsFront[Math.floor(Math.random() * bgBuildingsFront.length)];
+      bgFires.push({ x: b.x + b.w * 0.3 + Math.random() * b.w * 0.4,
+                     y: groundY - b.h + Math.random() * 30,
+                     phase: Math.random() * Math.PI * 2 });
+    }
+
+    // --- Player ---
+    const ship = {
+      x: canvas.width / 2,
+      y: canvas.height - 60,
+      width: 40,
+      height: 50,
+      speed: 5
+    };
+
+    // --- Input ---
+    const keys = {};
+    document.addEventListener('keydown', (e) => { keys[e.key] = true; });
+    document.addEventListener('keyup',   (e) => { keys[e.key] = false; });
+
+    // --- Bullets ---
+    const bullets = [];
+    const BULLET_SPEED  = 8;
+    const SHOOT_COOLDOWN = 250; // milliseconds
+    const RAPID_COOLDOWN = 125; // half cooldown during rapid fire
+    let lastShotTime = 0;
+
+    function spawnBullet() {
+      bullets.push({
+        x: ship.x,
+        y: ship.y - ship.height / 2  // tip of the ship
+      });
+      playShootSound();
+    }
+
+    function updateBullets() {
+      // Move each bullet upward
+      for (const bullet of bullets) {
+        bullet.y -= BULLET_SPEED;
+      }
+      // Remove bullets that have left the top of the canvas
+      for (let i = bullets.length - 1; i >= 0; i--) {
+        if (bullets[i].y < 0) bullets.splice(i, 1);
+      }
+    }
+
+    function drawBullets() {
+      ctx.fillStyle = '#ffee00';
+      ctx.shadowColor = '#ffee00';
+      ctx.shadowBlur = 6;
+      for (const bullet of bullets) {
+        ctx.beginPath();
+        ctx.roundRect(bullet.x - 2, bullet.y - 8, 4, 12, 2);
+        ctx.fill();
+      }
+      ctx.shadowBlur = 0;
+    }
+
+    // --- Difficulty ---
+    // Easy: slower enemies, less shooting, more lives
+    // Normal: balanced
+    // Hard: original behaviour
+    const DIFFICULTIES = {
+      easy:   { enemySpeedMult: 0.55, spawnMult: 1.6, shootIntervalMult: 2.2, bulletSpeedMult: 0.6, bossSpeedMult: 0.6, startLives: 5, label: 'EASY',   color: '#44dd44' },
+      normal: { enemySpeedMult: 0.8,  spawnMult: 1.2, shootIntervalMult: 1.5, bulletSpeedMult: 0.8, bossSpeedMult: 0.8, startLives: 3, label: 'NORMAL', color: '#ffdd00' },
+      hard:   { enemySpeedMult: 1.0,  spawnMult: 1.0, shootIntervalMult: 1.0, bulletSpeedMult: 1.0, bossSpeedMult: 1.0, startLives: 3, label: 'HARD',   color: '#ff4444' },
+    };
+    let difficulty = 'normal'; // default
+    let showDifficultyScreen = true; // show selector before game starts
+
+    // --- Ship skins ---
+    const SKINS = ['rocket', 'human', 'monkey', 'girl', 'subway', 'ninja'];
+    const SKIN_LABELS = ['🚀  ROCKET', '🧑  HUMAN', '🐒  MONKEY', '👧  GIRL', '🛹  SUBWAY', '🥷  NINJA'];
+
+    // Per-skin movement traits
+    // bobY: vertical offset applied via sine wave (bobbing)
+    // tiltOnMove: rotate canvas while moving left/right
+    // Each trait is computed in drawShip using skinAnim state
+    const SKIN_TRAITS = {
+      rocket: { bobAmp: 0,    bobSpeed: 0,    tilt: 0 },
+      human:  { bobAmp: 3,    bobSpeed: 0.04, tilt: 0.08 },  // gentle sway
+      monkey: { bobAmp: 6,    bobSpeed: 0.07, tilt: 0.12 },  // energetic bounce
+      girl:   { bobAmp: 4,    bobSpeed: 0.05, tilt: 0.06 },  // light hop
+      subway: { bobAmp: 2,    bobSpeed: 0.09, tilt: 0.18 },  // aggressive lean/tilt
+      ninja:  { bobAmp: 0,    bobSpeed: 0,    tilt: 0.22 },  // sharp tilt, no bob (stealthy glide)
+    };
+    // Animation state
+    let skinBobPhase = 0;   // increments every frame
+    let skinMoveDir  = 0;   // -1 left, 0 still, 1 right (set in update)
+    let skinIndex    = 0;   // which skin is selected
+    let diffScreenRow = 0;  // 0 = difficulty, 1 = skin
+
+    function getDiff() { return DIFFICULTIES[difficulty]; }
+
+    // --- Score ---
+    let score = 0;
+
+    // --- Level system ---
+    let level = 1;
+    let lastLevelUpScore = 0;  // score at which last level-up happened
+    const LEVEL_SCORE_GAP  = 100; // points needed per level
+    const BASE_ENEMY_SPEED = 2;
+    const BASE_SPAWN_MS    = 1000;
+    const MIN_SPAWN_MS     = 300; // floor so it never gets impossible
+
+    // Derived per-level values (scaled by difficulty)
+    function enemySpeed()    { return (BASE_ENEMY_SPEED + (level - 1) * 0.5) * getDiff().enemySpeedMult; }
+    function spawnInterval() { return Math.max(MIN_SPAWN_MS, (BASE_SPAWN_MS - (level - 1) * 100) * getDiff().spawnMult); }
+
+    function checkLevelUp() {
+      if (score >= lastLevelUpScore + LEVEL_SCORE_GAP) {
+        level += 1;
+        lastLevelUpScore += LEVEL_SCORE_GAP;
+        levelUpFlash = 1.0;       // trigger the flash
+        playLevelUpSound();
+      }
+    }
+
+    // --- Lives & game state ---
+    const MAX_LIVES = 3;
+    let lives = MAX_LIVES;
+    let gameOver = false;
+    let gameStartTime = null;      // set on first frame
+    let bonusLifeAwarded = false;  // track so we only award it once
+
+    function resetGame() {
+      score = 0;
+      lives = getDiff().startLives;
+      gameOver = false;
+      level = 1;
+      lastLevelUpScore = 0;
+      ship.x = canvas.width / 2;
+      bullets.length = 0;
+      enemies.length = 0;
+      particles.length = 0;
+      boss = null;
+      lastShotTime = 0;
+      lastSpawnTime = 0;
+      lastBossTime = 0;
+      powerUps.length = 0;
+      lastPowerUpTime = 0;
+      rapidFireActive = false;
+      bombs = MAX_BOMBS;
+      bombFlash = 0;
+      shieldActive = false;
+      shieldPulse = 0;
+      enemyBullets.length = 0;
+      levelUpFlash = 0;
+      gameStartTime = null;
+      bonusLifeAwarded = false;
+    }
+
+    document.addEventListener('keydown', (e) => {
+      // Difficulty screen navigation
+      if (showDifficultyScreen) {
+        const diffOpts = ['easy', 'normal', 'hard'];
+        const diffIdx  = diffOpts.indexOf(difficulty);
+
+        if (e.key === 'Tab') {
+          diffScreenRow = diffScreenRow === 0 ? 1 : 0;
+          e.preventDefault();
+        }
+
+        if (diffScreenRow === 0) {
+          // Navigating difficulty
+          if (e.key === 'ArrowDown') difficulty = diffOpts[Math.min(diffIdx + 1, 2)];
+          if (e.key === 'ArrowUp')   difficulty = diffOpts[Math.max(diffIdx - 1, 0)];
+        } else {
+          // Navigating skin
+          if (e.key === 'ArrowRight') skinIndex = (skinIndex + 1) % SKINS.length;
+          if (e.key === 'ArrowLeft')  skinIndex = (skinIndex - 1 + SKINS.length) % SKINS.length;
+        }
+
+        if (e.key === 'Enter' || e.key === ' ') {
+          showDifficultyScreen = false;
+          diffScreenRow = 0;
+          resetGame();
+          startBGM(); bgmStarted = true;
+        }
+        return; // block all other keys on this screen
+      }
+      if (e.key === 'r' || e.key === 'R') {
+        if (gameOver) { showDifficultyScreen = true; stopBGM(); bgmStarted = false; }
+      }
+      if (!gameOver) {
+        if (e.key === 'b' || e.key === 'B') useBomb();
+        if ((e.key === 's' || e.key === 'S') && !shieldActive) activateShield();
+      }
+    });
+
+    function drawScore() {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 18px Arial';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('Score: ' + score, 12, 12);
+    }
+
+    function drawLevel() {
+      ctx.fillStyle = '#ffdd00';
+      ctx.font = 'bold 18px Arial';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText('LEVEL ' + level, canvas.width / 2, 12);
+    }
+
+    function drawLives() {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 18px Arial';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      ctx.fillText('Lives: ' + '♥ '.repeat(lives).trim(), canvas.width - 12, 12);
+    }
+
+    function drawGameOver() {
+      // Semi-transparent overlay
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // "GAME OVER" text
+      ctx.fillStyle = '#ff2222';
+      ctx.font = 'bold 72px Arial';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('GAME OVER', canvas.width / 2, canvas.height / 2 - 50);
+
+      // Final score
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 28px Arial';
+      ctx.fillText('Final Score: ' + score, canvas.width / 2, canvas.height / 2 + 10);
+
+      // Restart prompt
+      ctx.font = '20px Arial';
+      ctx.fillStyle = '#aaaaaa';
+      ctx.fillText('Press R to Restart', canvas.width / 2, canvas.height / 2 + 55);
+
+      // Level reached
+      ctx.font = '18px Arial';
+      ctx.fillStyle = '#ffdd00';
+      ctx.fillText('Level reached: ' + level, canvas.width / 2, canvas.height / 2 + 90);
+    }
+
+    function drawDifficultyScreen() {
+      const cx = canvas.width / 2, cy = canvas.height / 2;
+
+      // Dark overlay
+      ctx.fillStyle = 'rgba(0,0,0,0.75)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Title
+      ctx.fillStyle = '#ffdd00';
+      ctx.font = 'bold 58px Arial';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.shadowColor = '#ff9900';
+      ctx.shadowBlur = 18;
+      ctx.fillText('ANGRY BIRDS SHOOTER', cx, cy - 190);
+      ctx.shadowBlur = 0;
+
+      // ── Difficulty section ──────────────────────────────────────────────
+      ctx.fillStyle = diffScreenRow === 0 ? '#ffffff' : '#888888';
+      ctx.font = '20px Arial';
+      ctx.fillText('── Difficulty ──', cx, cy - 135);
+
+      const diffOpts   = ['easy', 'normal', 'hard'];
+      const diffLabels = ['🟢  EASY  (5 lives, slow)', '🟡  NORMAL  (3 lives)', '🔴  HARD  (3 lives, fast)'];
+      diffOpts.forEach((opt, i) => {
+        const by = cy - 90 + i * 58;
+        const bw = 420, bh = 46;
+        const bx = cx - bw / 2;
+        const isSelected = difficulty === opt && diffScreenRow === 0;
+        const isActive   = difficulty === opt;
+        const d = DIFFICULTIES[opt];
+        ctx.fillStyle = isSelected ? d.color + 'cc' : isActive ? d.color + '44' : 'rgba(255,255,255,0.07)';
+        ctx.strokeStyle = isSelected ? d.color : isActive ? d.color + '88' : 'rgba(255,255,255,0.2)';
+        ctx.lineWidth = isSelected ? 3 : 1.5;
+        ctx.beginPath(); ctx.roundRect(bx, by - bh / 2, bw, bh, 10); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = isSelected ? '#000' : '#fff';
+        ctx.font = isSelected ? 'bold 18px Arial' : '17px Arial';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(diffLabels[i], cx, by);
+      });
+
+      // ── Skin section ────────────────────────────────────────────────────
+      const skinSectionY = cy + 90;
+      ctx.fillStyle = diffScreenRow === 1 ? '#ffffff' : '#888888';
+      ctx.font = '20px Arial';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('── Ship Skin ──', cx, skinSectionY - 12);
+
+      const skinBw = 150, skinBh = 90, skinGap = 20;
+      const skinStartX = cx - (SKINS.length * skinBw + (SKINS.length - 1) * skinGap) / 2;
+      SKINS.forEach((skin, i) => {
+        const bx = skinStartX + i * (skinBw + skinGap);
+        const by = skinSectionY + 40;
+        const isSelected = skinIndex === i && diffScreenRow === 1;
+        const isActive   = skinIndex === i;
+        ctx.fillStyle = isSelected ? 'rgba(0,220,255,0.25)' : isActive ? 'rgba(0,220,255,0.1)' : 'rgba(255,255,255,0.06)';
+        ctx.strokeStyle = isSelected ? '#00e5ff' : isActive ? '#00a0bb' : 'rgba(255,255,255,0.2)';
+        ctx.lineWidth = isSelected ? 3 : 1.5;
+        ctx.beginPath(); ctx.roundRect(bx, by, skinBw, skinBh, 10); ctx.fill(); ctx.stroke();
+
+        // Mini ship preview inside box
+        ctx.save();
+        ctx.translate(bx + skinBw / 2, by + skinBh / 2 - 6);
+        ctx.scale(0.55, 0.55);
+        drawShipSkin(skin, 0, 0, 40, 50);
+        ctx.restore();
+
+        // Label
+        ctx.fillStyle = isSelected ? '#00e5ff' : '#cccccc';
+        ctx.font = isSelected ? 'bold 14px Arial' : '13px Arial';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        ctx.fillText(SKIN_LABELS[i], bx + skinBw / 2, by + skinBh + 4);
+      });
+
+      // Controls hint
+      ctx.fillStyle = '#666666';
+      ctx.font = '15px Arial';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('TAB to switch row   •   ← → / ↑ ↓ to select   •   ENTER or SPACE to start', cx, cy + 215);
+    }
+
+    // --- Particles ---
+    const particles = [];
+    const PARTICLE_COLORS = ['#ff6600', '#ff3300', '#ff9900', '#ffcc00', '#ff2222'];
+
+    function spawnParticles(x, y) {
+      const count = 18;
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 / count) * i + (Math.random() - 0.5) * 0.4;
+        const speed = 1.5 + Math.random() * 3;
+        particles.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          radius: 2 + Math.random() * 2.5,
+          alpha: 1,
+          decay: 0.03 + Math.random() * 0.02,
+          color: PARTICLE_COLORS[Math.floor(Math.random() * PARTICLE_COLORS.length)]
+        });
+      }
+    }
+
+    function updateParticles() {
+      for (const p of particles) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vx *= 0.96; // slight drag
+        p.vy *= 0.96;
+        p.alpha -= p.decay;
+      }
+      for (let i = particles.length - 1; i >= 0; i--) {
+        if (particles[i].alpha <= 0) particles.splice(i, 1);
+      }
+    }
+
+    function drawParticles() {
+      for (const p of particles) {
+        ctx.globalAlpha = Math.max(0, p.alpha);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // --- Power-ups ---
+    const powerUps = [];
+    const POWERUP_RADIUS   = 14;
+    const POWERUP_SPEED    = 1.5;
+    const POWERUP_INTERVAL = 20000; // 20 seconds
+    const RAPID_DURATION   = 5000;  // 5 seconds
+    let lastPowerUpTime    = 0;
+    let rapidFireActive    = false;
+    let rapidFireEnd       = 0;
+
+    function spawnPowerUp() {
+      const x = POWERUP_RADIUS + Math.random() * (canvas.width - POWERUP_RADIUS * 2);
+      powerUps.push({ x, y: -POWERUP_RADIUS });
+    }
+
+    function updatePowerUps(timestamp) {
+      // Move downward
+      for (const p of powerUps) p.y += POWERUP_SPEED;
+
+      // Check collection by player
+      for (let i = powerUps.length - 1; i >= 0; i--) {
+        const p = powerUps[i];
+        const dx = p.x - ship.x;
+        const dy = p.y - ship.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < POWERUP_RADIUS + ship.width / 2) {
+          powerUps.splice(i, 1);
+          rapidFireActive = true;
+          rapidFireEnd = timestamp + RAPID_DURATION;
+          playPowerUpSound();
+          continue;
+        }
+        // Remove if off screen
+        if (p.y - POWERUP_RADIUS > canvas.height) powerUps.splice(i, 1);
+      }
+
+      // Expire rapid fire
+      if (rapidFireActive && timestamp >= rapidFireEnd) {
+        rapidFireActive = false;
+      }
+    }
+
+    function drawPowerUps() {
+      for (const p of powerUps) {
+        // Outer glow
+        ctx.shadowColor = '#00ff88';
+        ctx.shadowBlur = 14;
+        ctx.fillStyle = '#00cc55';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, POWERUP_RADIUS, 0, Math.PI * 2);
+        ctx.fill();
+        // Inner highlight
+        ctx.fillStyle = '#aaffcc';
+        ctx.beginPath();
+        ctx.arc(p.x - 4, p.y - 4, POWERUP_RADIUS * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+      }
+    }
+
+    function drawRapidFireHUD(timestamp) {
+      if (!rapidFireActive) return;
+      const remaining = Math.max(0, rapidFireEnd - timestamp);
+      const frac = remaining / RAPID_DURATION;
+
+      // Label
+      ctx.fillStyle = '#00ff88';
+      ctx.font = 'bold 15px Arial';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('RAPID FIRE', 12, 38);
+
+      // Progress bar
+      const barW = 120;
+      const barH = 6;
+      ctx.fillStyle = '#003322';
+      ctx.fillRect(12, 57, barW, barH);
+      ctx.fillStyle = '#00ff88';
+      ctx.fillRect(12, 57, barW * frac, barH);
+      ctx.strokeStyle = '#00cc55';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(12, 57, barW, barH);
+    }
+
+    function playPowerUpSound() {
+      // Ascending arpeggio chime
+      const notes = [523.25, 659.25, 783.99, 1046.50];
+      notes.forEach((freq, i) => {
+        const osc  = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const t = audioCtx.currentTime + i * 0.08;
+        gain.gain.setValueAtTime(0, t);
+        gain.gain.linearRampToValueAtTime(0.2, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+        osc.start(t);
+        osc.stop(t + 0.2);
+      });
+    }
+
+    // --- Bomb ---
+    const MAX_BOMBS = 2;
+    let bombs = MAX_BOMBS;
+    let bombFlash = 0; // flash alpha for screen effect
+
+    function useBomb() {
+      if (bombs <= 0) return;
+      bombs -= 1;
+      bombFlash = 1;
+      // Clear all enemies and the boss, award points for each
+      for (const e of enemies) {
+        score += 10;
+        spawnParticles(e.x, e.y);
+      }
+      enemies.length = 0;
+      if (boss) {
+        spawnBossParticles(boss.x, boss.y);
+        score += BOSS_POINTS;
+        boss = null;
+      }
+      playBombSound();
+    }
+
+    function updateBomb() {
+      if (bombFlash > 0) bombFlash = Math.max(0, bombFlash - 0.05);
+    }
+
+    function drawBombFlash() {
+      if (bombFlash <= 0) return;
+      ctx.globalAlpha = bombFlash * 0.45;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.globalAlpha = 1;
+    }
+
+    function drawBombHUD() {
+      ctx.font = 'bold 15px Arial';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = bombs > 0 ? '#ff9900' : '#555555';
+      const bombSymbols = '💣 '.repeat(bombs).trim() || '–';
+      ctx.fillText('BOMBS: ' + bombSymbols, canvas.width - 12, 38);
+    }
+
+    function playBombSound() {
+      // Deep rumble + rising noise sweep
+      const dur = 0.6;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(60, audioCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(20, audioCtx.currentTime + dur);
+      gain.gain.setValueAtTime(0.5, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+      osc.start(audioCtx.currentTime);
+      osc.stop(audioCtx.currentTime + dur);
+
+      // Noise layer
+      const bufSize = Math.floor(audioCtx.sampleRate * dur);
+      const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < bufSize; i++) data[i] = (Math.random() * 2 - 1);
+      const src    = audioCtx.createBufferSource();
+      const ngain  = audioCtx.createGain();
+      const filter = audioCtx.createBiquadFilter();
+      src.buffer = buf;
+      filter.type = 'lowpass';
+      filter.frequency.value = 800;
+      src.connect(filter);
+      filter.connect(ngain);
+      ngain.connect(audioCtx.destination);
+      ngain.gain.setValueAtTime(0.35, audioCtx.currentTime);
+      ngain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+      src.start(audioCtx.currentTime);
+      src.stop(audioCtx.currentTime + dur);
+    }
+
+    // --- Shield ---
+    const SHIELD_DURATION = 0;   // unlimited while active, ends on hit
+    let shieldActive = false;
+    let shieldPulse  = 0;        // animation counter
+
+    function activateShield() {
+      shieldActive = true;
+      playShieldSound();
+    }
+
+    function drawShield() {
+      if (!shieldActive) return;
+      shieldPulse += 0.08;
+      const radius = ship.width * 0.9 + Math.sin(shieldPulse) * 3;
+      ctx.beginPath();
+      ctx.arc(ship.x, ship.y, radius, 0, Math.PI * 2);
+      const pulse = 0.55 + Math.sin(shieldPulse) * 0.2;
+      ctx.strokeStyle = `rgba(100, 180, 255, ${pulse})`;
+      ctx.lineWidth = 3;
+      ctx.shadowColor = '#66aaff';
+      ctx.shadowBlur = 12;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      // Faint fill
+      ctx.fillStyle = `rgba(100, 180, 255, 0.08)`;
+      ctx.fill();
+    }
+
+    function playShieldSound() {
+      const notes = [440, 550, 660];
+      notes.forEach((freq, i) => {
+        const osc  = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const t = audioCtx.currentTime + i * 0.07;
+        gain.gain.setValueAtTime(0.15, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+        osc.start(t);
+        osc.stop(t + 0.25);
+      });
+    }
+
+    function playShieldBreakSound() {
+      const osc  = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(300, audioCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(80, audioCtx.currentTime + 0.3);
+      gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.3);
+      osc.start(audioCtx.currentTime);
+      osc.stop(audioCtx.currentTime + 0.3);
+    }
+
+    function drawShieldHUD() {
+      ctx.font = 'bold 15px Arial';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = shieldActive ? '#66aaff' : '#555555';
+      ctx.fillText('SHIELD: ' + (shieldActive ? 'ON' : 'OFF'), canvas.width - 12, 60);
+    }
+
+    // --- Bomb ---
+    const BOSS_SIZE         = 70;
+    const BOSS_SPEED        = 1;
+    const BOSS_MAX_HP       = 5;
+    const BOSS_POINTS       = 50;
+    const BOSS_INTERVAL     = 30000; // 30 seconds
+    const BOSS_PARTICLE_COLORS = ['#3db843', '#5cd65c', '#267a2a', '#aaff44', '#ffcc00'];
+    let boss           = null;
+    let lastBossTime   = 0;
+
+    function spawnBoss() {
+      boss = {
+        x: canvas.width / 2,
+        y: -BOSS_SIZE / 2,
+        hp: BOSS_MAX_HP
+      };
+    }
+
+    function updateBoss() {
+      if (!boss) return;
+      boss.y += BOSS_SPEED * getDiff().bossSpeedMult;
+      // Shield absorbs boss collision
+      if (shieldActive) {
+        const dx = boss.x - ship.x;
+        const dy = boss.y - ship.y;
+        if (Math.sqrt(dx * dx + dy * dy) < ship.width * 0.9 + BOSS_SIZE / 2) {
+          shieldActive = false;
+          spawnBossParticles(boss.x, boss.y);
+          score += BOSS_POINTS;
+          boss = null;
+          playShieldBreakSound();
+          return;
+        }
+      }
+      if (boss && boss.y - BOSS_SIZE / 2 > canvas.height) {
+        boss = null;
+        lives -= 1;
+        if (lives <= 0) { lives = 0; gameOver = true; stopBGM(); }
+      }
+    }
+
+    function drawBoss() {
+      if (!boss) return;
+      ctx.save();
+      const r = BOSS_SIZE / 2;
+      const cx = boss.x, cy = boss.y;
+
+      // Glow
+      ctx.shadowColor = '#00cc44';
+      ctx.shadowBlur = 22;
+
+      // Body – round green pig
+      ctx.fillStyle = '#3db843'; ctx.strokeStyle = '#267a2a'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+      // Snout
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#5cd65c'; ctx.strokeStyle = '#267a2a'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(cx, cy + r * 0.3, r * 0.42, r * 0.3, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Nostrils
+      ctx.fillStyle = '#267a2a';
+      ctx.beginPath(); ctx.arc(cx - r * 0.14, cy + r * 0.28, r * 0.08, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + r * 0.14, cy + r * 0.28, r * 0.08, 0, Math.PI * 2); ctx.fill();
+
+      // Eyes – angry / squinting
+      const eyeOffX = r * 0.3, eyeOffY = r * 0.05, eyeR = r * 0.21;
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(cx - eyeOffX, cy - eyeOffY, eyeR, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + eyeOffX, cy - eyeOffY, eyeR, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#111';
+      ctx.beginPath(); ctx.arc(cx - eyeOffX + eyeR * 0.25, cy - eyeOffY + eyeR * 0.2, eyeR * 0.55, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + eyeOffX + eyeR * 0.25, cy - eyeOffY + eyeR * 0.2, eyeR * 0.55, 0, Math.PI * 2); ctx.fill();
+      // Angry brows
+      ctx.strokeStyle = '#1a4d1a'; ctx.lineWidth = r * 0.12;
+      ctx.beginPath(); ctx.moveTo(cx - eyeOffX - eyeR, cy - eyeOffY - eyeR * 0.8);
+      ctx.lineTo(cx - eyeOffX + eyeR * 0.4, cy - eyeOffY - eyeR * 0.2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx + eyeOffX + eyeR, cy - eyeOffY - eyeR * 0.8);
+      ctx.lineTo(cx + eyeOffX - eyeR * 0.4, cy - eyeOffY - eyeR * 0.2); ctx.stroke();
+
+      // Helmet / crown (boss flair)
+      ctx.fillStyle = '#888'; ctx.strokeStyle = '#555'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.55, cy - r * 0.55);
+      ctx.lineTo(cx - r * 0.65, cy - r * 1.1);
+      ctx.lineTo(cx - r * 0.2,  cy - r * 0.8);
+      ctx.lineTo(cx,             cy - r * 1.15);
+      ctx.lineTo(cx + r * 0.2,  cy - r * 0.8);
+      ctx.lineTo(cx + r * 0.65, cy - r * 1.1);
+      ctx.lineTo(cx + r * 0.55, cy - r * 0.55);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+
+      // Ears
+      ctx.fillStyle = '#3db843'; ctx.strokeStyle = '#267a2a'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(cx - r * 0.75, cy - r * 0.5, r * 0.2, r * 0.25, -0.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(cx + r * 0.75, cy - r * 0.5, r * 0.2, r * 0.25,  0.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+      ctx.restore();
+
+      // HP bar
+      const barW = BOSS_SIZE + 10, barH = 8;
+      const barX = boss.x - barW / 2, barY = boss.y - r - 20;
+      ctx.fillStyle = '#1a3d1a'; ctx.fillRect(barX, barY, barW, barH);
+      const hpFrac = boss.hp / BOSS_MAX_HP;
+      const hpColor = hpFrac > 0.6 ? '#33dd55' : hpFrac > 0.3 ? '#ffaa00' : '#ff3333';
+      ctx.fillStyle = hpColor; ctx.fillRect(barX, barY, barW * hpFrac, barH);
+      ctx.strokeStyle = '#267a2a'; ctx.lineWidth = 1.5;
+      ctx.strokeRect(barX, barY, barW, barH);
+    }
+
+    function spawnBossParticles(x, y) {
+      const count = 36;
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 / count) * i + (Math.random() - 0.5) * 0.3;
+        const speed = 2 + Math.random() * 4;
+        particles.push({
+          x, y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          radius: 3 + Math.random() * 3,
+          alpha: 1,
+          decay: 0.02 + Math.random() * 0.015,
+          color: BOSS_PARTICLE_COLORS[Math.floor(Math.random() * BOSS_PARTICLE_COLORS.length)]
+        });
+      }
+    }
+    // --- Level-up flash ---
+    let levelUpFlash = 0; // 1.0 → 0 over ~2 seconds
+
+    function updateLevelUpFlash() {
+      if (levelUpFlash > 0) levelUpFlash = Math.max(0, levelUpFlash - 0.012);
+    }
+
+    function drawLevelUpFlash() {
+      if (levelUpFlash <= 0) return;
+      // Fade-in then fade-out: peaks around 0.85, gone by 0
+      const alpha = levelUpFlash > 0.5
+        ? (1 - levelUpFlash) * 2          // 0→1 as flash goes 1→0.5
+        : levelUpFlash * 2;               // 1→0 as flash goes 0.5→0
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, alpha);
+      ctx.fillStyle = '#ffdd00';
+      ctx.font = 'bold 80px Arial';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      // Slight scale pulse
+      const scale = 1 + (1 - levelUpFlash) * 0.3;
+      ctx.translate(canvas.width / 2, canvas.height / 2);
+      ctx.scale(scale, scale);
+      ctx.shadowColor = '#ffffff';
+      ctx.shadowBlur = 30;
+      ctx.fillText('LEVEL ' + level + '!', 0, 0);
+      ctx.shadowBlur = 0;
+      ctx.restore();
+    }
+
+    function playLevelUpSound() {
+      const notes = [523.25, 659.25, 783.99, 1046.50, 1318.51];
+      notes.forEach((freq, i) => {
+        const osc  = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.type = 'square';
+        osc.frequency.value = freq;
+        const t = audioCtx.currentTime + i * 0.09;
+        gain.gain.setValueAtTime(0, t);
+        gain.gain.linearRampToValueAtTime(0.18, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+        osc.start(t);
+        osc.stop(t + 0.22);
+      });
+    }
+
+    // --- Enemy projectiles ---
+    const enemyBullets = [];
+    const ENEMY_BULLET_SPEED = 3;
+    const ENEMY_SHOOT_INTERVAL_BASE = 2500; // ms between shots per enemy
+    function enemyShootInterval() {
+      // Enemies shoot more often at higher levels, floor at 900ms
+      return Math.max(900, (ENEMY_SHOOT_INTERVAL_BASE - (level - 1) * 200) * getDiff().shootIntervalMult);
+    }
+
+    function tryEnemyShoot(enemy, timestamp) {
+      if (enemy.type === 'blues_wing') return; // wing birds don't shoot
+      if (!enemy.lastShot) enemy.lastShot = timestamp + Math.random() * 1500;
+      if (timestamp - enemy.lastShot >= enemyShootInterval()) {
+        spawnEnemyBullet(enemy);
+        enemy.lastShot = timestamp;
+        playEnemyShootSound(enemy.type);
+      }
+    }
+
+    // Per-bird bullet definitions:
+    // red   -> classic round red ball
+    // chuck -> fast yellow triangle (dart)
+    // bomb  -> slow large black spinning ball (wobble via angle)
+    // blues -> 3-way spread of tiny blue dots
+    function spawnEnemyBullet(enemy) {
+      const base = { x: enemy.x, y: enemy.y + ENEMY_SIZE / 2, type: enemy.type };
+      if (enemy.type === 'blues') {
+        // Three bullets in a spread
+        [-18, 0, 18].forEach(function(angle) {
+          const rad = angle * Math.PI / 180;
+          enemyBullets.push({
+            x: enemy.x, y: enemy.y + ENEMY_SIZE / 2,
+            type: 'blues',
+            vx: Math.sin(rad) * ENEMY_BULLET_SPEED,
+            vy: Math.cos(rad) * ENEMY_BULLET_SPEED,
+            angle: 0
+          });
+        });
+      } else if (enemy.type === 'bomb') {
+        enemyBullets.push({ x: base.x, y: base.y, type: 'bomb', vx: 0, vy: ENEMY_BULLET_SPEED * 0.6, angle: 0 });
+      } else if (enemy.type === 'chuck') {
+        enemyBullets.push({ x: base.x, y: base.y, type: 'chuck', vx: 0, vy: ENEMY_BULLET_SPEED * 1.8, angle: 0 });
+      } else {
+        enemyBullets.push({ x: base.x, y: base.y, type: 'red', vx: 0, vy: ENEMY_BULLET_SPEED, angle: 0 });
+      }
+    }
+
+    function updateEnemyBullets(timestamp) {
+      const speedMult = getDiff().bulletSpeedMult;
+      for (const b of enemyBullets) {
+        b.x += b.vx * speedMult;
+        b.y += b.vy * speedMult;
+        b.angle += (b.type === 'bomb') ? 0.08 : 0.15;
+      }
+
+      for (let i = enemyBullets.length - 1; i >= 0; i--) {
+        const b = enemyBullets[i];
+        if (b.y > canvas.height || b.x < -20 || b.x > canvas.width + 20) {
+          enemyBullets.splice(i, 1); continue;
+        }
+        const dxS = b.x - ship.x, dyS = b.y - ship.y;
+        if (shieldActive && Math.sqrt(dxS * dxS + dyS * dyS) < ship.width * 0.9 + 6) {
+          enemyBullets.splice(i, 1);
+          shieldActive = false;
+          playShieldBreakSound();
+          continue;
+        }
+        if (
+          b.x >= ship.x - ship.width / 2 &&
+          b.x <= ship.x + ship.width / 2 &&
+          b.y >= ship.y - ship.height / 2 &&
+          b.y <= ship.y + ship.height / 2
+        ) {
+          enemyBullets.splice(i, 1);
+          lives -= 1;
+          if (lives <= 0) { lives = 0; gameOver = true; stopBGM(); }
+        }
+      }
+    }
+
+    function drawEnemyBullets() {
+      for (const b of enemyBullets) {
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.rotate(b.angle);
+
+        if (b.type === 'red') {
+          // Shiny red ball with highlight
+          const grad = ctx.createRadialGradient(-2, -2, 1, 0, 0, 8);
+          grad.addColorStop(0, '#ff8888');
+          grad.addColorStop(1, '#cc0000');
+          ctx.fillStyle = grad;
+          ctx.shadowColor = '#ff2200';
+          ctx.shadowBlur = 8;
+          ctx.beginPath(); ctx.arc(0, 0, 8, 0, Math.PI * 2); ctx.fill();
+          ctx.shadowBlur = 0;
+          // Shine dot
+          ctx.fillStyle = 'rgba(255,255,255,0.6)';
+          ctx.beginPath(); ctx.arc(-3, -3, 2.5, 0, Math.PI * 2); ctx.fill();
+
+        } else if (b.type === 'chuck') {
+          // Yellow dart / triangle pointing down
+          ctx.fillStyle = '#ffdd00';
+          ctx.strokeStyle = '#cc9900';
+          ctx.lineWidth = 1.5;
+          ctx.shadowColor = '#ffee44';
+          ctx.shadowBlur = 10;
+          ctx.beginPath();
+          ctx.moveTo(0, 10);
+          ctx.lineTo(-6, -6);
+          ctx.lineTo(6, -6);
+          ctx.closePath(); ctx.fill(); ctx.stroke();
+          ctx.shadowBlur = 0;
+
+        } else if (b.type === 'bomb') {
+          // Large dark spiked ball
+          ctx.fillStyle = '#222222';
+          ctx.strokeStyle = '#555555';
+          ctx.lineWidth = 2;
+          ctx.shadowColor = '#444444';
+          ctx.shadowBlur = 12;
+          ctx.beginPath(); ctx.arc(0, 0, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.shadowBlur = 0;
+          // Spikes
+          ctx.strokeStyle = '#333';
+          ctx.lineWidth = 2;
+          for (let sp = 0; sp < 6; sp++) {
+            const a = (sp / 6) * Math.PI * 2;
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(a) * 13, Math.sin(a) * 13);
+            ctx.lineTo(Math.cos(a) * 18, Math.sin(a) * 18);
+            ctx.stroke();
+          }
+          // Orange fuse spark
+          ctx.fillStyle = '#ff9900';
+          ctx.beginPath(); ctx.arc(8, -10, 3, 0, Math.PI * 2); ctx.fill();
+
+        } else if (b.type === 'blues') {
+          // Tiny bright blue ball
+          const grad = ctx.createRadialGradient(-1, -1, 0, 0, 0, 5);
+          grad.addColorStop(0, '#88ccff');
+          grad.addColorStop(1, '#2244dd');
+          ctx.fillStyle = grad;
+          ctx.shadowColor = '#4488ff';
+          ctx.shadowBlur = 7;
+          ctx.beginPath(); ctx.arc(0, 0, 5, 0, Math.PI * 2); ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+
+        ctx.restore();
+      }
+    }
+
+    function playEnemyShootSound(type) {
+      const osc  = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      if (type === 'chuck') {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(500, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(200, audioCtx.currentTime + 0.1);
+        gain.gain.setValueAtTime(0.07, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.1);
+        osc.start(audioCtx.currentTime); osc.stop(audioCtx.currentTime + 0.11);
+      } else if (type === 'bomb') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(80, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(40, audioCtx.currentTime + 0.2);
+        gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.2);
+        osc.start(audioCtx.currentTime); osc.stop(audioCtx.currentTime + 0.21);
+      } else if (type === 'blues') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(600, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(400, audioCtx.currentTime + 0.08);
+        gain.gain.setValueAtTime(0.06, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.08);
+        osc.start(audioCtx.currentTime); osc.stop(audioCtx.currentTime + 0.09);
+      } else {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(300, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(150, audioCtx.currentTime + 0.15);
+        gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.15);
+        osc.start(audioCtx.currentTime); osc.stop(audioCtx.currentTime + 0.16);
+      }
+    }
+
+    const enemies = [];
+    const ENEMY_SIZE  = 30;
+    const BIRD_TYPES  = ['red', 'chuck', 'bomb', 'blues'];
+    let lastSpawnTime = 0;
+
+    function spawnEnemy() {
+      const x    = Math.random() * (canvas.width - ENEMY_SIZE) + ENEMY_SIZE / 2;
+      const type = BIRD_TYPES[Math.floor(Math.random() * BIRD_TYPES.length)];
+
+      // Per-type movement state
+      let vx = 0;
+      let phase = Math.random() * Math.PI * 2; // random start phase for waves
+
+      if (type === 'chuck') {
+        // Zigzag: fast horizontal oscillation, also moves diagonally at start
+        vx = (Math.random() < 0.5 ? 1 : -1) * 3.5;
+      } else if (type === 'bomb') {
+        // Slow drift with wide lazy wobble
+        vx = (Math.random() - 0.5) * 1.5;
+      }
+      // red: straight down (vx stays 0, no wave)
+      // blues: splits apart over time — handled by vx divergence on each sub-bird
+
+      enemies.push({
+        x, y: -ENEMY_SIZE / 2, type,
+        vx,             // horizontal velocity
+        phase,          // wave phase for sine movement
+        age: 0,         // frames alive — used for timed behaviours
+        // Blues splits into 3 independent movers after spawning together
+        bluesSplit: type === 'blues' ? false : null,
+      });
+    }
+
+    function updateEnemies(timestamp) {
+      const speed = enemySpeed();
+
+      for (const enemy of enemies) {
+        enemy.age++;
+
+        if (enemy.type === 'red') {
+          // Straight down, but after 40 frames starts a slow S-curve drift
+          if (enemy.age > 40) {
+            enemy.phase += 0.03;
+            enemy.x += Math.sin(enemy.phase) * 1.2;
+          }
+
+        } else if (enemy.type === 'chuck') {
+          // Fast zigzag: bounces off canvas walls
+          enemy.x += enemy.vx;
+          if (enemy.x < ENEMY_SIZE / 2 || enemy.x > canvas.width - ENEMY_SIZE / 2) {
+            enemy.vx *= -1;
+          }
+          // Every ~60 frames randomly change vertical pace (quick dash)
+          if (enemy.age % 55 === 0) {
+            enemy._dashFrames = 12; // dash for 12 frames
+          }
+
+        } else if (enemy.type === 'bomb') {
+          // Wide lazy pendulum swing + occasional speed burst downward
+          enemy.phase += 0.025;
+          enemy.x += Math.sin(enemy.phase) * 2.8;
+          // Clamp to canvas
+          enemy.x = Math.max(ENEMY_SIZE / 2, Math.min(canvas.width - ENEMY_SIZE / 2, enemy.x));
+          // Occasional slow wobble pause
+          if (enemy.age % 90 === 0) enemy._pauseFrames = 20;
+
+        } else if (enemy.type === 'blues') {
+          // First 30 frames: fly together straight down
+          // Then split into 3 diverging paths
+          if (enemy.age === 30 && !enemy.bluesSplit) {
+            enemy.bluesSplit = true;
+            // Spawn two wingmen that diverge left and right
+            enemies.push({
+              x: enemy.x, y: enemy.y, type: 'blues_wing',
+              vx: -2.5, phase: 0, age: 0, bluesSplit: null
+            });
+            enemies.push({
+              x: enemy.x, y: enemy.y, type: 'blues_wing',
+              vx: 2.5, phase: 0, age: 0, bluesSplit: null
+            });
+          }
+          // Lead bird: gentle sine weave after split
+          if (enemy.bluesSplit) {
+            enemy.phase += 0.06;
+            enemy.x += Math.sin(enemy.phase) * 1.5;
+          }
+
+        } else if (enemy.type === 'blues_wing') {
+          // Wing birds: diverge outward then curve back inward
+          enemy.age++;
+          if (enemy.age < 40) {
+            enemy.x += enemy.vx;
+          } else {
+            // Curve back toward center
+            const toCenter = canvas.width / 2 - enemy.x;
+            enemy.vx += toCenter * 0.004;
+            enemy.vx = Math.max(-4, Math.min(4, enemy.vx));
+            enemy.x += enemy.vx;
+          }
+        }
+
+        // Vertical movement
+        let ySpeed = speed;
+        if (enemy._dashFrames > 0) {
+          ySpeed = speed * 2.5; // chuck dash
+          enemy._dashFrames--;
+        }
+        if (enemy._pauseFrames > 0) {
+          ySpeed = speed * 0.1; // bomb pause
+          enemy._pauseFrames--;
+        }
+        enemy.y += ySpeed;
+
+        tryEnemyShoot(enemy, timestamp);
+      }
+
+      // Remove enemies that passed bottom or went off sides; deduct a life
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+
+        // Shield collision
+        if (shieldActive) {
+          const dx = e.x - ship.x;
+          const dy = e.y - ship.y;
+          if (Math.sqrt(dx * dx + dy * dy) < ship.width * 0.9 + ENEMY_SIZE / 2) {
+            enemies.splice(i, 1);
+            shieldActive = false;
+            spawnParticles(e.x, e.y);
+            playShieldBreakSound();
+            continue;
+          }
+        }
+
+        if (e.y - ENEMY_SIZE / 2 > canvas.height) {
+          enemies.splice(i, 1);
+          // Wing birds don't cost a life
+          if (e.type !== 'blues_wing') {
+            lives -= 1;
+            if (lives <= 0) {
+              lives = 0;
+              gameOver = true;
+              stopBGM();
+            }
+          }
+        }
+      }
+    }
+
+    // ── Bird drawing helpers ──────────────────────────────────────────────────
+
+    // Shared: angry eyebrows + pupils
+    function drawAngryEyes(cx, cy, r, pupilColor = '#000') {
+      const eyeOffX = r * 0.32, eyeOffY = r * 0.15, eyeR = r * 0.22;
+      // whites
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(cx - eyeOffX, cy - eyeOffY, eyeR, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + eyeOffX, cy - eyeOffY, eyeR, 0, Math.PI * 2); ctx.fill();
+      // pupils
+      ctx.fillStyle = pupilColor;
+      ctx.beginPath(); ctx.arc(cx - eyeOffX + eyeR * 0.25, cy - eyeOffY + eyeR * 0.2, eyeR * 0.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + eyeOffX + eyeR * 0.25, cy - eyeOffY + eyeR * 0.2, eyeR * 0.5, 0, Math.PI * 2); ctx.fill();
+      // angry inner brow lines
+      ctx.strokeStyle = '#222'; ctx.lineWidth = r * 0.1;
+      ctx.beginPath(); ctx.moveTo(cx - eyeOffX - eyeR, cy - eyeOffY - eyeR * 0.7);
+      ctx.lineTo(cx - eyeOffX + eyeR * 0.3, cy - eyeOffY - eyeR * 0.2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx + eyeOffX + eyeR, cy - eyeOffY - eyeR * 0.7);
+      ctx.lineTo(cx + eyeOffX - eyeR * 0.3, cy - eyeOffY - eyeR * 0.2); ctx.stroke();
+    }
+
+    // Shared: simple beak
+    function drawBeak(cx, cy, r) {
+      ctx.fillStyle = '#f5a623';
+      ctx.strokeStyle = '#c87d00'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.22, cy + r * 0.15);
+      ctx.lineTo(cx + r * 0.22, cy + r * 0.15);
+      ctx.lineTo(cx, cy + r * 0.45);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+
+    // Red Bird
+    function drawRedBird(cx, cy, r) {
+      // body
+      ctx.fillStyle = '#cc1111'; ctx.strokeStyle = '#881111'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // belly
+      ctx.fillStyle = '#e84040';
+      ctx.beginPath(); ctx.ellipse(cx, cy + r * 0.25, r * 0.5, r * 0.35, 0, 0, Math.PI * 2); ctx.fill();
+      // crest feathers
+      ctx.fillStyle = '#aa0000'; ctx.strokeStyle = '#770000'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(cx - r * 0.1, cy - r);
+      ctx.quadraticCurveTo(cx - r * 0.4, cy - r * 1.5, cx - r * 0.2, cy - r * 1.7);
+      ctx.quadraticCurveTo(cx, cy - r * 1.3, cx + r * 0.2, cy - r * 1.7);
+      ctx.quadraticCurveTo(cx + r * 0.4, cy - r * 1.5, cx + r * 0.1, cy - r);
+      ctx.fill(); ctx.stroke();
+      drawAngryEyes(cx, cy - r * 0.1, r);
+      drawBeak(cx, cy + r * 0.05, r);
+      // tail
+      ctx.fillStyle = '#aa0000'; ctx.strokeStyle = '#770000'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(cx - r * 0.6, cy + r * 0.5);
+      ctx.lineTo(cx - r * 1.2, cy + r * 0.9);
+      ctx.lineTo(cx - r * 0.4, cy + r * 0.7); ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+
+    // Chuck (yellow triangle bird)
+    function drawChuckBird(cx, cy, r) {
+      ctx.fillStyle = '#f5c800'; ctx.strokeStyle = '#c49b00'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 1.1);      // top point
+      ctx.lineTo(cx + r * 1.1, cy + r * 0.7);
+      ctx.lineTo(cx - r * 1.1, cy + r * 0.7);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      // belly highlight
+      ctx.fillStyle = '#ffe84d';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 0.5);
+      ctx.lineTo(cx + r * 0.55, cy + r * 0.55);
+      ctx.lineTo(cx - r * 0.55, cy + r * 0.55);
+      ctx.closePath(); ctx.fill();
+      // crest
+      ctx.fillStyle = '#c49b00'; ctx.strokeStyle = '#9a7700'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.15, cy - r * 1.05);
+      ctx.lineTo(cx - r * 0.5, cy - r * 1.6);
+      ctx.lineTo(cx + r * 0.15, cy - r * 1.05); ctx.fill(); ctx.stroke();
+      drawAngryEyes(cx + r * 0.1, cy - r * 0.05, r * 0.85);
+      // chuck beak (pointier)
+      ctx.fillStyle = '#f5a623'; ctx.strokeStyle = '#c87d00'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.18, cy + r * 0.3);
+      ctx.lineTo(cx + r * 0.35, cy + r * 0.42);
+      ctx.lineTo(cx - r * 0.18, cy + r * 0.56);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+
+    // Bomb Bird (black)
+    function drawBombBird(cx, cy, r) {
+      // body
+      ctx.fillStyle = '#1a1a1a'; ctx.strokeStyle = '#444'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(cx, cy + r * 0.1, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // belly sheen
+      ctx.fillStyle = '#333';
+      ctx.beginPath(); ctx.ellipse(cx - r * 0.15, cy + r * 0.35, r * 0.45, r * 0.3, -0.3, 0, Math.PI * 2); ctx.fill();
+      // fuse
+      ctx.strokeStyle = '#888'; ctx.lineWidth = r * 0.12;
+      ctx.beginPath(); ctx.moveTo(cx + r * 0.1, cy - r);
+      ctx.bezierCurveTo(cx + r * 0.5, cy - r * 1.4, cx + r * 0.2, cy - r * 1.7, cx + r * 0.4, cy - r * 1.9);
+      ctx.stroke();
+      // spark
+      ctx.fillStyle = '#ff9900';
+      ctx.beginPath(); ctx.arc(cx + r * 0.4, cy - r * 1.9, r * 0.12, 0, Math.PI * 2); ctx.fill();
+      drawAngryEyes(cx, cy, r, '#222');
+      drawBeak(cx, cy + r * 0.2, r);
+    }
+
+    // Blues (small blue bird — draw 3 tiny ones clustered)
+    function drawBluesBird(cx, cy, r) {
+      const small = r * 0.65;
+      const offsets = [{ x: -r * 0.55, y: r * 0.2 }, { x: r * 0.55, y: r * 0.2 }, { x: 0, y: -r * 0.25 }];
+      for (const o of offsets) {
+        const bx = cx + o.x, by = cy + o.y;
+        ctx.fillStyle = '#2266dd'; ctx.strokeStyle = '#1144aa'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(bx, by, small, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // belly
+        ctx.fillStyle = '#4488ff';
+        ctx.beginPath(); ctx.ellipse(bx, by + small * 0.25, small * 0.45, small * 0.3, 0, 0, Math.PI * 2); ctx.fill();
+        // mini crest
+        ctx.fillStyle = '#1144aa';
+        ctx.beginPath(); ctx.moveTo(bx - small * 0.1, by - small);
+        ctx.lineTo(bx - small * 0.35, by - small * 1.4);
+        ctx.lineTo(bx + small * 0.1, by - small); ctx.fill();
+        // tiny eyes
+        const er = small * 0.18, eox = small * 0.28, eoy = small * 0.1;
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(bx - eox, by - eoy, er, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(bx + eox, by - eoy, er, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#000';
+        ctx.beginPath(); ctx.arc(bx - eox + er * 0.3, by - eoy + er * 0.2, er * 0.45, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(bx + eox + er * 0.3, by - eoy + er * 0.2, er * 0.45, 0, Math.PI * 2); ctx.fill();
+        // tiny beak
+        ctx.fillStyle = '#f5a623';
+        ctx.beginPath();
+        ctx.moveTo(bx - small * 0.15, by + small * 0.18);
+        ctx.lineTo(bx + small * 0.15, by + small * 0.18);
+        ctx.lineTo(bx, by + small * 0.4); ctx.closePath(); ctx.fill();
+      }
+    }
+
+    function drawEnemy(enemy) {
+      const r = ENEMY_SIZE / 2;
+      ctx.save();
+      switch (enemy.type) {
+        case 'red':        drawRedBird(enemy.x, enemy.y, r);          break;
+        case 'chuck':      drawChuckBird(enemy.x, enemy.y, r);        break;
+        case 'bomb':       drawBombBird(enemy.x, enemy.y, r);         break;
+        case 'blues':      drawBluesBird(enemy.x, enemy.y, r);        break;
+        case 'blues_wing': drawBluesBird(enemy.x, enemy.y, r * 0.7); break; // smaller wingman
+        default:           drawRedBird(enemy.x, enemy.y, r);
+      }
+      ctx.restore();
+    }
+
+    function drawEnemies() {
+      for (const enemy of enemies) drawEnemy(enemy);
+    }
+
+    // --- Collision detection ---
+    function checkCollisions() {
+      for (let bi = bullets.length - 1; bi >= 0; bi--) {
+        const b = bullets[bi];
+
+        // Bullet vs boss
+        if (boss) {
+          const half = BOSS_SIZE / 2;
+          if (b.x >= boss.x - half && b.x <= boss.x + half &&
+              b.y >= boss.y - half && b.y <= boss.y + half) {
+            bullets.splice(bi, 1);
+            boss.hp -= 1;
+            if (boss.hp <= 0) {
+              spawnBossParticles(boss.x, boss.y);
+              score += BOSS_POINTS;
+              playExplosionSound();
+              boss = null;
+            }
+            continue; // bullet consumed, skip regular enemy check
+          }
+        }
+
+        // Bullet vs regular enemies (including blues_wing)
+        for (let ei = enemies.length - 1; ei >= 0; ei--) {
+          const e = enemies[ei];
+          const half = ENEMY_SIZE / 2;
+          if (
+            b.x >= e.x - half &&
+            b.x <= e.x + half &&
+            b.y >= e.y - half &&
+            b.y <= e.y + half
+          ) {
+            bullets.splice(bi, 1);
+            enemies.splice(ei, 1);
+            // Wing birds worth 5 pts, normal worth 10
+            score += (e.type === 'blues_wing') ? 5 : 10;
+            spawnParticles(e.x, e.y);
+            playExplosionSound();
+            break;
+          }
+        }
+      }
+    }
+    function drawBackground(timestamp) {
+      // Move smoke clouds
+      for (const s of bgSmoke) {
+        s.x += s.speed;
+        if (s.x - s.r > W) s.x = -s.r;
+      }
+
+      // ── Sky gradient: dark stormy night/dusk ──────────────────────────────
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, groundY);
+      skyGrad.addColorStop(0,    '#0a0a1a');
+      skyGrad.addColorStop(0.55, '#1a0a2e');
+      skyGrad.addColorStop(1,    '#3d1005');
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, W, groundY);
+
+      // ── Horizon fire glow ────────────────────────────────────────────────
+      const horizGlow = ctx.createRadialGradient(W * 0.5, groundY, 10, W * 0.5, groundY, W * 0.6);
+      horizGlow.addColorStop(0,   'rgba(255,100,0,0.45)');
+      horizGlow.addColorStop(0.5, 'rgba(180,30,0,0.2)');
+      horizGlow.addColorStop(1,   'rgba(0,0,0,0)');
+      ctx.fillStyle = horizGlow;
+      ctx.fillRect(0, groundY - 160, W, 160);
+
+      // ── Back buildings ───────────────────────────────────────────────────
+      bgBuildingsBack.forEach((b, bi) => {
+        const by = groundY - b.h;
+        ctx.fillStyle = '#111118';
+        ctx.fillRect(b.x, by, b.w, b.h);
+        // Windows
+        const wins = bgWindowsBack[bi];
+        for (const w of wins) {
+          if (w.lit) {
+            ctx.fillStyle = Math.random() > 0.998 ? '#333' : '#ffdd88'; // rare flicker
+            ctx.fillRect(b.x + w.wx, by + w.wy, 8, 10);
+          }
+        }
+      });
+
+      // ── Front buildings ──────────────────────────────────────────────────
+      bgBuildingsFront.forEach((b, bi) => {
+        const by = groundY - b.h;
+        ctx.fillStyle = '#1a1a22';
+        ctx.fillRect(b.x, by, b.w, b.h);
+        // Windows
+        const wins = bgWindowsFront[bi];
+        for (const w of wins) {
+          if (w.lit) {
+            const flicker = Math.random() > 0.996;
+            ctx.fillStyle = flicker ? '#ff6600' : '#ffcc44';
+            ctx.fillRect(b.x + w.wx, by + w.wy, 7, 9);
+          }
+        }
+      });
+
+      // ── Building fire effects ────────────────────────────────────────────
+      for (const f of bgFires) {
+        f.phase += 0.12;
+        const flameH = 14 + Math.sin(f.phase) * 7;
+        const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, flameH * 2);
+        grad.addColorStop(0,   'rgba(255,220,0,0.9)');
+        grad.addColorStop(0.4, 'rgba(255,80,0,0.6)');
+        grad.addColorStop(1,   'rgba(255,0,0,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, flameH * 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // ── Smoke / debris clouds ─────────────────────────────────────────────
+      for (const s of bgSmoke) {
+        ctx.globalAlpha = s.alpha;
+        ctx.fillStyle = s.color;
+        ctx.beginPath(); ctx.arc(s.x,          s.y,          s.r,        0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(s.x + s.r * 0.7, s.y - s.r * 0.3, s.r * 0.7, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(s.x - s.r * 0.6, s.y - s.r * 0.2, s.r * 0.6, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // ── Ground ───────────────────────────────────────────────────────────
+      const groundGrad = ctx.createLinearGradient(0, groundY, 0, H);
+      groundGrad.addColorStop(0,   '#2a2a2a');
+      groundGrad.addColorStop(0.2, '#1a1a1a');
+      groundGrad.addColorStop(1,   '#0a0a0a');
+      ctx.fillStyle = groundGrad;
+      ctx.fillRect(0, groundY, W, H - groundY);
+
+      // Road markings
+      ctx.strokeStyle = '#ffcc0033';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([30, 20]);
+      ctx.beginPath(); ctx.moveTo(0, groundY + 28); ctx.lineTo(W, groundY + 28); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // ── Ship skin drawing functions ──────────────────────────────────────────
+
+    function drawShipSkin(skin, x, y, w, h) {
+      switch (skin) {
+        case 'rocket': drawRocketSkin(x, y, w, h); break;
+        case 'human':  drawHumanSkin(x, y, w, h);  break;
+        case 'monkey': drawMonkeySkin(x, y, w, h); break;
+        case 'girl':   drawGirlSkin(x, y, w, h);   break;
+        case 'subway': drawSubwaySkin(x, y, w, h);  break;
+        case 'ninja':  drawNinjaSkin(x, y, w, h);   break;
+      }
+    }
+
+    function drawRocketSkin(x, y, w, h) {
+      // Nose cone
+      ctx.fillStyle = '#00e5ff'; ctx.strokeStyle = '#0099bb'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x, y - h / 2);
+      ctx.lineTo(x + w / 2, y + h * 0.15);
+      ctx.lineTo(x - w / 2, y + h * 0.15);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      // Body
+      ctx.fillStyle = '#e0f8ff';
+      ctx.fillRect(x - w * 0.28, y + h * 0.1, w * 0.56, h * 0.4);
+      ctx.strokeRect(x - w * 0.28, y + h * 0.1, w * 0.56, h * 0.4);
+      // Fins
+      ctx.fillStyle = '#0099bb';
+      ctx.beginPath(); ctx.moveTo(x - w * 0.28, y + h * 0.5); ctx.lineTo(x - w * 0.55, y + h * 0.5); ctx.lineTo(x - w * 0.28, y + h * 0.15); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(x + w * 0.28, y + h * 0.5); ctx.lineTo(x + w * 0.55, y + h * 0.5); ctx.lineTo(x + w * 0.28, y + h * 0.15); ctx.closePath(); ctx.fill();
+      // Window
+      ctx.fillStyle = '#ff9900';
+      ctx.beginPath(); ctx.arc(x, y + h * 0.05, w * 0.13, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Engine glow
+      ctx.fillStyle = '#ff6600';
+      ctx.beginPath(); ctx.ellipse(x, y + h / 2, w / 5, 8, 0, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function drawHumanSkin(x, y, w, h) {
+      // Jetpack body
+      ctx.fillStyle = '#e8c080'; ctx.strokeStyle = '#8b5e2a'; ctx.lineWidth = 2;
+      // Torso (spacesuit)
+      ctx.fillStyle = '#ddddff';
+      ctx.beginPath(); ctx.roundRect(x - w * 0.3, y - h * 0.15, w * 0.6, h * 0.45, 6); ctx.fill(); ctx.stroke();
+      // Helmet
+      ctx.fillStyle = '#aaddff'; ctx.strokeStyle = '#5588aa'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y - h * 0.25, w * 0.28, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Visor
+      ctx.fillStyle = '#003366';
+      ctx.beginPath(); ctx.ellipse(x, y - h * 0.25, w * 0.18, w * 0.13, 0, 0, Math.PI * 2); ctx.fill();
+      // Visor shine
+      ctx.fillStyle = 'rgba(255,255,255,0.4)';
+      ctx.beginPath(); ctx.ellipse(x - w * 0.07, y - h * 0.3, w * 0.07, w * 0.05, -0.4, 0, Math.PI * 2); ctx.fill();
+      // Legs
+      ctx.fillStyle = '#9999cc'; ctx.strokeStyle = '#5555aa'; ctx.lineWidth = 1.5;
+      ctx.fillRect(x - w * 0.22, y + h * 0.28, w * 0.18, h * 0.22); ctx.strokeRect(x - w * 0.22, y + h * 0.28, w * 0.18, h * 0.22);
+      ctx.fillRect(x + w * 0.04, y + h * 0.28, w * 0.18, h * 0.22); ctx.strokeRect(x + w * 0.04, y + h * 0.28, w * 0.18, h * 0.22);
+      // Arms
+      ctx.fillRect(x - w * 0.48, y - h * 0.1, w * 0.18, h * 0.25); ctx.strokeRect(x - w * 0.48, y - h * 0.1, w * 0.18, h * 0.25);
+      ctx.fillRect(x + w * 0.3, y - h * 0.1, w * 0.18, h * 0.25); ctx.strokeRect(x + w * 0.3, y - h * 0.1, w * 0.18, h * 0.25);
+      // Jetpack thruster glow
+      ctx.fillStyle = '#ff6600';
+      ctx.beginPath(); ctx.ellipse(x, y + h / 2, w / 5, 8, 0, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function drawMonkeySkin(x, y, w, h) {
+      // Tail (behind body)
+      ctx.strokeStyle = '#6b3a1f'; ctx.lineWidth = 3; ctx.fillStyle = 'transparent';
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.28, y + h * 0.2);
+      ctx.bezierCurveTo(x + w * 0.7, y + h * 0.4, x + w * 0.6, y + h * 0.7, x + w * 0.2, y + h * 0.55);
+      ctx.stroke();
+      // Body
+      ctx.fillStyle = '#8b4a1a'; ctx.strokeStyle = '#5a2e08'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(x, y + h * 0.1, w * 0.32, h * 0.35, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Belly
+      ctx.fillStyle = '#d4956a';
+      ctx.beginPath(); ctx.ellipse(x, y + h * 0.15, w * 0.2, h * 0.22, 0, 0, Math.PI * 2); ctx.fill();
+      // Head
+      ctx.fillStyle = '#8b4a1a'; ctx.strokeStyle = '#5a2e08'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y - h * 0.2, w * 0.3, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Face
+      ctx.fillStyle = '#d4956a';
+      ctx.beginPath(); ctx.ellipse(x, y - h * 0.15, w * 0.2, w * 0.17, 0, 0, Math.PI * 2); ctx.fill();
+      // Eyes
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(x - w * 0.1, y - h * 0.25, w * 0.07, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + w * 0.1, y - h * 0.25, w * 0.07, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#111';
+      ctx.beginPath(); ctx.arc(x - w * 0.09, y - h * 0.24, w * 0.04, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + w * 0.11, y - h * 0.24, w * 0.04, 0, Math.PI * 2); ctx.fill();
+      // Nostrils
+      ctx.fillStyle = '#5a2e08';
+      ctx.beginPath(); ctx.arc(x - w * 0.05, y - h * 0.12, w * 0.025, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + w * 0.05, y - h * 0.12, w * 0.025, 0, Math.PI * 2); ctx.fill();
+      // Ears
+      ctx.fillStyle = '#8b4a1a'; ctx.strokeStyle = '#5a2e08';
+      ctx.beginPath(); ctx.arc(x - w * 0.3, y - h * 0.22, w * 0.1, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x + w * 0.3, y - h * 0.22, w * 0.1, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#d4956a';
+      ctx.beginPath(); ctx.arc(x - w * 0.3, y - h * 0.22, w * 0.055, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + w * 0.3, y - h * 0.22, w * 0.055, 0, Math.PI * 2); ctx.fill();
+      // Arms
+      ctx.fillStyle = '#8b4a1a'; ctx.strokeStyle = '#5a2e08'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.roundRect(x - w * 0.52, y - h * 0.05, w * 0.22, h * 0.28, 5); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x + w * 0.3, y - h * 0.05, w * 0.22, h * 0.28, 5); ctx.fill(); ctx.stroke();
+      // Legs
+      ctx.beginPath(); ctx.roundRect(x - w * 0.28, y + h * 0.38, w * 0.2, h * 0.2, 4); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x + w * 0.08, y + h * 0.38, w * 0.2, h * 0.2, 4); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x - w * 0.28, y + h * 0.38, w * 0.2, h * 0.2, 4); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x + w * 0.08, y + h * 0.38, w * 0.2, h * 0.2, 4); ctx.fill(); ctx.stroke();
+      // Jetpack glow
+      ctx.fillStyle = '#ff6600';
+      ctx.beginPath(); ctx.ellipse(x, y + h / 2, w / 5, 8, 0, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function drawGirlSkin(x, y, w, h) {
+      // Hair (behind head)
+      ctx.fillStyle = '#ff69b4'; ctx.strokeStyle = '#cc3380'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(x, y - h * 0.25, w * 0.34, w * 0.42, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Ponytail
+      ctx.fillStyle = '#ff69b4';
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.28, y - h * 0.3);
+      ctx.bezierCurveTo(x + w * 0.7, y - h * 0.5, x + w * 0.65, y + h * 0.05, x + w * 0.35, y + h * 0.1);
+      ctx.bezierCurveTo(x + w * 0.5, y + h * 0.0, x + w * 0.55, y - h * 0.3, x + w * 0.28, y - h * 0.3);
+      ctx.fill();
+      // Face
+      ctx.fillStyle = '#ffe0bd'; ctx.strokeStyle = '#cc9966'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y - h * 0.25, w * 0.27, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Eyes with lashes
+      const ex = w * 0.1, ey = h * 0.28;
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.ellipse(x - ex, y - ey, w * 0.08, w * 0.07, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(x + ex, y - ey, w * 0.08, w * 0.07, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#224488';
+      ctx.beginPath(); ctx.arc(x - ex + w * 0.02, y - ey + w * 0.01, w * 0.04, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + ex + w * 0.02, y - ey + w * 0.01, w * 0.04, 0, Math.PI * 2); ctx.fill();
+      // Lashes
+      ctx.strokeStyle = '#111'; ctx.lineWidth = 1.2;
+      [-1.2, -0.4, 0.4].forEach(function(a) {
+        ctx.beginPath(); ctx.moveTo(x - ex + a * w * 0.06, y - ey - w * 0.07);
+        ctx.lineTo(x - ex + a * w * 0.08, y - ey - w * 0.12); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x + ex + a * w * 0.06, y - ey - w * 0.07);
+        ctx.lineTo(x + ex + a * w * 0.08, y - ey - w * 0.12); ctx.stroke();
+      });
+      // Smile
+      ctx.strokeStyle = '#cc6677'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y - h * 0.18, w * 0.1, 0.2, Math.PI - 0.2); ctx.stroke();
+      // Rosy cheeks
+      ctx.fillStyle = 'rgba(255,100,120,0.3)';
+      ctx.beginPath(); ctx.ellipse(x - w * 0.2, y - h * 0.22, w * 0.08, w * 0.05, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(x + w * 0.2, y - h * 0.22, w * 0.08, w * 0.05, 0, 0, Math.PI * 2); ctx.fill();
+      // Dress / body
+      ctx.fillStyle = '#ff69b4'; ctx.strokeStyle = '#cc3380'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x - w * 0.2, y - h * 0.02);
+      ctx.lineTo(x - w * 0.38, y + h * 0.5);
+      ctx.lineTo(x + w * 0.38, y + h * 0.5);
+      ctx.lineTo(x + w * 0.2, y - h * 0.02);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      // Dress pattern dots
+      ctx.fillStyle = '#ffaacc';
+      [[0, h * 0.15], [-w * 0.15, h * 0.3], [w * 0.15, h * 0.28], [0, h * 0.42]].forEach(function(p) {
+        ctx.beginPath(); ctx.arc(x + p[0], y + p[1], 3, 0, Math.PI * 2); ctx.fill();
+      });
+      // Arms
+      ctx.fillStyle = '#ffe0bd'; ctx.strokeStyle = '#cc9966'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.roundRect(x - w * 0.45, y - h * 0.02, w * 0.18, h * 0.3, 4); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x + w * 0.27, y - h * 0.02, w * 0.18, h * 0.3, 4); ctx.fill(); ctx.stroke();
+      // Jetpack glow
+      ctx.fillStyle = '#ff88cc';
+      ctx.beginPath(); ctx.ellipse(x, y + h / 2, w / 5, 8, 0, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function drawSubwaySkin(x, y, w, h) {
+      // Skateboard
+      ctx.fillStyle = '#ff8800'; ctx.strokeStyle = '#994400'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.roundRect(x - w * 0.55, y + h * 0.42, w * 1.1, h * 0.12, 4); ctx.fill(); ctx.stroke();
+      // Wheels
+      ctx.fillStyle = '#333'; ctx.strokeStyle = '#666';
+      ctx.beginPath(); ctx.arc(x - w * 0.38, y + h * 0.55, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x + w * 0.38, y + h * 0.55, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Body/hoodie
+      ctx.fillStyle = '#2255cc'; ctx.strokeStyle = '#113399'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.roundRect(x - w * 0.3, y - h * 0.1, w * 0.6, h * 0.52, 6); ctx.fill(); ctx.stroke();
+      // Hoodie pocket
+      ctx.fillStyle = '#1a44aa';
+      ctx.beginPath(); ctx.roundRect(x - w * 0.15, y + h * 0.22, w * 0.3, h * 0.15, 4); ctx.fill();
+      // Head
+      ctx.fillStyle = '#ffe0bd'; ctx.strokeStyle = '#cc9966'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y - h * 0.22, w * 0.26, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Cap (backwards)
+      ctx.fillStyle = '#cc2200'; ctx.strokeStyle = '#881100'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(x, y - h * 0.36, w * 0.3, h * 0.1, 0, Math.PI, 0); ctx.fill(); ctx.stroke();
+      // Cap brim (backwards, sticks out back)
+      ctx.fillStyle = '#cc2200';
+      ctx.beginPath(); ctx.ellipse(x - w * 0.22, y - h * 0.36, w * 0.15, h * 0.05, 0.3, 0, Math.PI * 2); ctx.fill();
+      // Eyes (cool/squinting)
+      ctx.strokeStyle = '#333'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x - w * 0.13, y - h * 0.24); ctx.lineTo(x - w * 0.04, y - h * 0.22); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x + w * 0.04, y - h * 0.22); ctx.lineTo(x + w * 0.13, y - h * 0.24); ctx.stroke();
+      // Headphones
+      ctx.strokeStyle = '#111'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(x, y - h * 0.32, w * 0.27, Math.PI, 0); ctx.stroke();
+      ctx.fillStyle = '#111';
+      ctx.beginPath(); ctx.arc(x - w * 0.27, y - h * 0.32, 5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + w * 0.27, y - h * 0.32, 5, 0, Math.PI * 2); ctx.fill();
+      // Arms (one up, one down — skating pose)
+      ctx.fillStyle = '#2255cc'; ctx.strokeStyle = '#113399'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.roundRect(x - w * 0.48, y - h * 0.12, w * 0.18, h * 0.28, 4); ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x + w * 0.3, y - h * 0.05);
+      ctx.lineTo(x + w * 0.55, y - h * 0.25);
+      ctx.lineWidth = 8; ctx.strokeStyle = '#2255cc'; ctx.stroke();
+      // Legs / pants
+      ctx.fillStyle = '#222'; ctx.strokeStyle = '#444'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.roundRect(x - w * 0.22, y + h * 0.38, w * 0.18, h * 0.12, 3); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x + w * 0.04, y + h * 0.38, w * 0.18, h * 0.12, 3); ctx.fill(); ctx.stroke();
+      // Sneakers
+      ctx.fillStyle = '#fff'; ctx.strokeStyle = '#ccc'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.roundRect(x - w * 0.28, y + h * 0.47, w * 0.24, h * 0.08, 3); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x + w * 0.04, y + h * 0.47, w * 0.24, h * 0.08, 3); ctx.fill(); ctx.stroke();
+      // Thruster glow (under board)
+      ctx.fillStyle = '#ff4400';
+      ctx.beginPath(); ctx.ellipse(x, y + h * 0.6, w / 5, 7, 0, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function drawNinjaSkin(x, y, w, h) {
+      // Body (dark gi)
+      ctx.fillStyle = '#111111'; ctx.strokeStyle = '#333333'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.roundRect(x - w * 0.28, y - h * 0.1, w * 0.56, h * 0.52, 4); ctx.fill(); ctx.stroke();
+      // Belt
+      ctx.fillStyle = '#cc2200'; ctx.strokeStyle = '#881100'; ctx.lineWidth = 2;
+      ctx.fillRect(x - w * 0.28, y + h * 0.2, w * 0.56, h * 0.07);
+      // Head / mask
+      ctx.fillStyle = '#111111'; ctx.strokeStyle = '#333'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y - h * 0.22, w * 0.27, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Eye slit (only eyes visible)
+      ctx.fillStyle = '#ff3300';
+      ctx.beginPath(); ctx.roundRect(x - w * 0.2, y - h * 0.28, w * 0.4, h * 0.08, 3); ctx.fill();
+      // Glowing eyes
+      ctx.fillStyle = '#ff6600';
+      ctx.shadowColor = '#ff4400'; ctx.shadowBlur = 8;
+      ctx.beginPath(); ctx.arc(x - w * 0.1, y - h * 0.25, w * 0.04, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + w * 0.1, y - h * 0.25, w * 0.04, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur = 0;
+      // Headband
+      ctx.fillStyle = '#cc2200'; ctx.strokeStyle = '#881100'; ctx.lineWidth = 1.5;
+      ctx.fillRect(x - w * 0.27, y - h * 0.34, w * 0.54, h * 0.07);
+      // Headband knot tails
+      ctx.beginPath(); ctx.moveTo(x + w * 0.27, y - h * 0.31);
+      ctx.bezierCurveTo(x + w * 0.45, y - h * 0.25, x + w * 0.4, y - h * 0.1, x + w * 0.35, y - h * 0.05);
+      ctx.lineWidth = 4; ctx.strokeStyle = '#cc2200'; ctx.stroke();
+      // Arms (crossed)
+      ctx.fillStyle = '#111'; ctx.strokeStyle = '#333'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.roundRect(x - w * 0.48, y - h * 0.08, w * 0.2, h * 0.26, 3); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x + w * 0.28, y - h * 0.08, w * 0.2, h * 0.26, 3); ctx.fill(); ctx.stroke();
+      // Shuriken in hand
+      ctx.fillStyle = '#aaaaaa'; ctx.strokeStyle = '#666'; ctx.lineWidth = 1;
+      ctx.save(); ctx.translate(x + w * 0.42, y - h * 0.0); ctx.rotate(skinBobPhase * 3);
+      for (let sp = 0; sp < 4; sp++) {
+        ctx.save(); ctx.rotate(sp * Math.PI / 2);
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-4, -8); ctx.lineTo(4, -8); ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+      // Legs
+      ctx.fillStyle = '#111'; ctx.strokeStyle = '#333'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.roundRect(x - w * 0.22, y + h * 0.38, w * 0.18, h * 0.2, 3); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(x + w * 0.04, y + h * 0.38, w * 0.18, h * 0.2, 3); ctx.fill(); ctx.stroke();
+      // Thruster (hidden — ninja glide, faint blue)
+      ctx.fillStyle = 'rgba(100,100,255,0.5)';
+      ctx.beginPath(); ctx.ellipse(x, y + h / 2, w / 6, 5, 0, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function drawShip() {
+      const { x, width: w, height: h } = ship;
+      const skin   = SKINS[skinIndex];
+      const traits = SKIN_TRAITS[skin] || SKIN_TRAITS.rocket;
+
+      // Update bob phase
+      skinBobPhase += traits.bobSpeed;
+
+      // Compute vertical bob offset
+      const bobOffset = traits.bobAmp * Math.sin(skinBobPhase);
+
+      // Compute tilt angle based on movement direction
+      const tiltAngle = skinMoveDir * traits.tilt;
+
+      const drawY = ship.y + bobOffset;
+
+      ctx.save();
+      ctx.translate(x, drawY);
+      ctx.rotate(tiltAngle);
+      drawShipSkin(skin, 0, 0, w, h);
+      ctx.restore();
+    }
+
+    // --- Update ---
+    function update(timestamp) {
+      // Initialise start time on first frame
+      if (gameStartTime === null) gameStartTime = timestamp;
+
+      // Award a bonus life for surviving the first 15 seconds
+      if (!bonusLifeAwarded && timestamp - gameStartTime >= 15000) {
+        lives += 1;
+        bonusLifeAwarded = true;
+      }
+
+      if (keys['ArrowLeft']) {
+        ship.x -= ship.speed;
+        skinMoveDir = -1;
+      } else if (keys['ArrowRight']) {
+        ship.x += ship.speed;
+        skinMoveDir = 1;
+      } else {
+        // Ease back to centre
+        skinMoveDir *= 0.85;
+        if (Math.abs(skinMoveDir) < 0.01) skinMoveDir = 0;
+      }
+
+      // Keep ship within canvas boundaries
+      const halfW = ship.width / 2;
+      if (ship.x - halfW < 0)            ship.x = halfW;
+      if (ship.x + halfW > canvas.width) ship.x = canvas.width - halfW;
+
+      // Shooting with cooldown (halved during rapid fire)
+      const currentCooldown = rapidFireActive ? RAPID_COOLDOWN : SHOOT_COOLDOWN;
+      if (keys[' '] && timestamp - lastShotTime >= currentCooldown) {
+        spawnBullet();
+        lastShotTime = timestamp;
+      }
+
+      updateBullets();
+
+      // Spawn a new enemy (interval shrinks each level)
+      if (timestamp - lastSpawnTime >= spawnInterval()) {
+        spawnEnemy();
+        lastSpawnTime = timestamp;
+      }
+
+      // Spawn boss every 30 seconds
+      if (!boss && timestamp - lastBossTime >= BOSS_INTERVAL) {
+        spawnBoss();
+        lastBossTime = timestamp;
+      }
+
+      // Spawn power-up every 20 seconds
+      if (timestamp - lastPowerUpTime >= POWERUP_INTERVAL) {
+        spawnPowerUp();
+        lastPowerUpTime = timestamp;
+      }
+
+      updateEnemies(timestamp);
+      updateBoss();
+      updatePowerUps(timestamp);
+      updateBomb();
+      updateEnemyBullets(timestamp);
+      checkCollisions();
+      checkLevelUp();
+      updateLevelUpFlash();
+      updateParticles();
+    }
+
+    // --- Game loop ---
+    function gameLoop(timestamp) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      drawBackground(timestamp);
+
+      if (showDifficultyScreen) {
+        drawDifficultyScreen();
+      } else if (!gameOver) {
+        update(timestamp);
+        drawEnemies();
+        drawBoss();
+        drawPowerUps();
+        drawParticles();
+        drawEnemyBullets();
+        drawBullets();
+        drawShield();
+        drawShip();
+        drawBombFlash();
+        drawScore();
+        drawLives();
+        drawLevel();
+        drawRapidFireHUD(timestamp);
+        drawBombHUD();
+        drawShieldHUD();
+        drawLevelUpFlash();
+      } else {
+        drawEnemies();
+        drawBoss();
+        drawPowerUps();
+        drawParticles();
+        drawBullets();
+        drawShield();
+        drawShip();
+        drawGameOver();
+      }
+
+      requestAnimationFrame(gameLoop);
+    }
+
+    gameLoop();
+  </script>
+</body>
+</html>
